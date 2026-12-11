@@ -149,6 +149,14 @@ try {
   assert.equal(calls.at(-1).parsed.args.site_id, undefined);
   const image = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: { filename: 'test.png', mime_type: 'image/png', data_base64: 'A'.repeat(200000) } });
   assert.equal(image.status, 200, 'MCP supports image requests larger than default Express 100 KB');
+  const narrowedAuth = await authorize(siteA, c1, await ticket(siteA));
+  const narrowedTokens = await (await exchange(narrowedAuth)).json();
+  const narrowedStatus = await accessStatus(narrowedTokens.access_token);
+  await review(narrowedStatus.request_id, 'approve', ['content.read']);
+  const narrowedRefresh = await form('/token', { grant_type: 'refresh_token', client_id: c1.client_id, refresh_token: narrowedTokens.refresh_token, scope: 'content.read pages.write products.write media.write' }, '');
+  assert.equal(narrowedRefresh.status, 200, 'approval with fewer permissions does not force reconnection during renewal');
+  const renewedNarrowed = await narrowedRefresh.json();
+  assert.equal(renewedNarrowed.scope, 'content.read', 'renewal never restores permissions discarded by the administrator');
   const rejectedAuth = await authorize(siteA, c1, await ticket(siteA));
   const rejectedTokens = await (await exchange(rejectedAuth)).json();
   const toReject = await accessStatus(rejectedTokens.access_token);

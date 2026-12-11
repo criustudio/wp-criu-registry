@@ -103,7 +103,9 @@ export class WebAccessOAuth implements OAuthServerProvider {
     const record = this.store.data.tokens.find(item => item.hash === digest(raw) && item.clientId === client.client_id && item.kind === "refresh" && item.expiresAt > Date.now());
     if (!record) throw new InvalidGrantError("Vuelve a conectar tu web.");
     const { grant } = this.store.authenticatedGrant(record.grantId);
-    if (scopes && (scopes.length !== grant.scopes.length || !scopes.every(scope => grant.scopes.includes(scope)))) throw new InvalidScopeError("Vuelve a autorizar para cambiar permisos.");
+    // Clients may repeat the original scopes after the administrator narrows
+    // approval. Renew only the approved scopes; never restore discarded ones.
+    if (scopes && (!scopes.every(scope => contentScopes.includes(scope as typeof contentScopes[number])) || !grant.scopes.every(scope => scopes.includes(scope)))) throw new InvalidScopeError("Vuelve a autorizar para cambiar permisos.");
     this.store.data.tokens = this.store.data.tokens.filter(item => item.grantId !== grant.id);
     return this.tokens(grant);
   }
