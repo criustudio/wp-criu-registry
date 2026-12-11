@@ -1,6 +1,6 @@
 # Acceso de clientes a contenido WordPress
 
-11 de diciembre de 2026. Implementación local de Acceso Criu 0.1.0.
+11 de diciembre de 2026. Acceso Criu 0.1.0 desplegado y probado en Trip Solutions.
 
 Se añade `/web-access/mcp` para conexiones de clientes por OAuth y `/admin/web-access` para habilitar, suspender y revocar accesos. El usuario instala el nuevo ZIP, sincroniza WordPress, espera la habilitación de Criu y genera un código de un uso para autorizar su aplicación. El pago se gestiona por separado.
 
@@ -33,6 +33,16 @@ Cada token queda ligado a una web. No existe parámetro de cliente para seleccio
 
 El plugin pasó `php -l` y `tests/content-and-auth.php` con PHP 8.3.37 y fixtures. Ninguna de estas pruebas sustituye instalarlo en una copia real de WordPress y verificar los cambios con WooCommerce/Elementor.
 
-## Pendiente
+## Piloto real y pendientes
 
-Despliegue del Hub, piloto real con HTTPS y conexión desde Codex/ChatGPT reales. Comprobar páginas, imágenes, precios/inventario/variaciones y resultado visual con el tema y extensiones del piloto. No se modificaron ni migraron conexiones existentes. No se publicó un complemento en ChatGPT; el primer camino implementado es el MCP remoto personalizado con OAuth.
+Hub desplegado (código funcional `2f6fa16`) y plugin activo en `https://tripsolutions.co/`, sitio elegido por el usuario. Pasaron OAuth/PKCE con el SDK MCP, lectura de 20 campos Elementor, guardado y renderizado de un encabezado Elementor temporal, edición de página y producto simple en borrador, carga/asignación de imagen. Se eliminaron los cuatro objetos temporales y el auxiliar de preparación de Elementor; las autorizaciones temporales se revocaron. Los contenidos publicados no se cambiaron.
+
+Codex local quedó configurado y autenticado como `criu_trip_solutions`, con OAuth y sin la credencial administrativa. El alojamiento respondió HTTP 429 durante las primeras pruebas; se identificaron las peticiones, se mejoró el error para respuestas no JSON y los pilotos completos pasaron espaciando aproximadamente 11 segundos entre peticiones WordPress. No se desactivaron límites ni se reintentan escrituras automáticamente.
+
+`scripts/pilot-trip-solutions.mjs` reproduce el piloto autorizado con objetos temporales y limpieza. Para el piloto Elementor acepta `CRIU_PILOT_ELEMENTOR_PAGE_ID` de una página temporal identificada por título y estado antes de modificar/eliminar. `scripts/connect-trip-codex.mjs` completa el flujo OAuth de la CLI con las credenciales administrativas ya configuradas localmente; no imprime credenciales ni códigos y respalda la configuración antes de agregar la conexión.
+
+Se preservaron 37 sitios WordPress, 2 conexiones Notion y las 34 herramientas administrativas previas. La copia anterior está en `/var/backups/criu-web-access/hub-before-20261211T165134Z.tar.gz`, y la imagen previa tiene la etiqueta `easypanel/criustudio/wp-criu-registry:before-web-access-20261211`.
+
+Evidencia detallada e informes sin secretos: `C:\Users\gioba\OneDrive\Documentos\Auto's\criu-web-access\PILOTO-TRIP-SOLUTIONS.md`.
+
+Pendiente: conectar el MCP personalizado en ChatGPT con la cuenta elegida. Los tours de Trip Solutions usan WooCommerce Bookings; se habilitan sus textos e imágenes, y los precios/reglas de reserva necesitan un adaptador propio. No se publicó un complemento en ChatGPT; el camino implementado es el MCP remoto personalizado con OAuth.
