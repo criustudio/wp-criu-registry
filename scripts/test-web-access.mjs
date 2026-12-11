@@ -168,6 +168,9 @@ try {
   const before = calls.length;
   const forbidden = await rpc(tokensB.access_token, 'tools/call', { name: 'web_update_content', arguments: { id: 7, expected_version: 'a'.repeat(64), changes: { title: 'blocked' } } });
   assert.ok(forbidden.data.result?.isError || forbidden.data.error); assert.equal(calls.length, before);
+  const waitingAuth = await authorize(siteA, c1, await ticket(siteA));
+  const waitingTokens = await (await exchange(waitingAuth)).json();
+  assert.equal((await accessStatus(waitingTokens.access_token)).status, 'pending');
   const refresh = await form('/token', { grant_type: 'refresh_token', client_id: c1.client_id, refresh_token: tokensA.refresh_token, resource: origin + '/web-access/mcp' }, '');
   assert.equal(refresh.status, 200); const refreshed = await refresh.json();
   assert.equal((await rpc(tokensA.access_token, 'tools/list')).status, 401, 'refresh rotates previous tokens');
@@ -176,6 +179,7 @@ try {
   assert.ok(!html.includes(siteA.secret) && !html.includes(refreshed.access_token));
   await form('/admin/web-access/site', { csrf: csrfFrom(html), site_id: siteA.id, action: 'suspend' });
   assert.equal((await rpc(refreshed.access_token, 'tools/list')).status, 401, 'suspension immediately invalidates access');
+  assert.equal((await rpc(waitingTokens.access_token, 'tools/list')).status, 401, 'suspension also invalidates pending authenticated connections');
   assert.equal((await rpc(tokensB.access_token, 'tools/list')).status, 200, 'other customer remains connected');
   await activate(siteA);
   assert.equal((await rpc(refreshed.access_token, 'tools/list')).status, 401, 'reactivation does not restore revoked sessions');

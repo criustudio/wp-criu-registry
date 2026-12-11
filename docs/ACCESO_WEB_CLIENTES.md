@@ -1,8 +1,8 @@
 # Acceso de clientes a contenido WordPress
 
-11 de diciembre de 2026. Acceso Criu 0.1.0 desplegado y probado en Trip Solutions.
+11 de diciembre de 2026. Acceso Criu 0.2.0 desplegado y probado en Trip Solutions.
 
-Se añade `/web-access/mcp` para conexiones de clientes por OAuth y `/admin/web-access` para habilitar, suspender y revocar accesos. El usuario instala el nuevo ZIP, sincroniza WordPress, espera la habilitación de Criu y genera un código de un uso para autorizar su aplicación. El pago se gestiona por separado.
+Se añade `/web-access/mcp` para conexiones de clientes por OAuth y `/admin/web-access` para revisar y decidir sus solicitudes. El cliente instala el ZIP, sincroniza WordPress, obtiene un código y completa la autenticación. Criu habilita o rechaza la conexión como último paso; mientras esté pendiente, las lecturas/escrituras no llegan a WordPress. El pago se gestiona por separado.
 
 La clave del MCP administrativo permanece reservada a la administración. Los clientes solo reciben las herramientas de contenido de su sitio: páginas/entradas, campos informativos de Elementor, productos/variaciones existentes e imágenes. Las opciones de extensiones no adaptadas requieren desarrollo adicional.
 
@@ -12,7 +12,7 @@ La clave del MCP administrativo permanece reservada a la administración. Los cl
 - `src/web-access/oauth.ts`: OAuth/PKCE, registro dinámico de clientes, autorización mediante código temporal de WordPress, vinculación al cliente y recurso MCP, renovación rotatoria y revocación.
 - `src/web-access/network.ts`: validación de destinos públicos HTTPS, comprobación DNS y conexión fijada a una dirección validada; no sigue redirecciones.
 - `src/web-access/routes.ts`: registro de webs, solicitudes firmadas del plugin, panel y herramientas MCP de contenido. Verificación de permisos en cada operación y comprobación adicional por el plugin.
-- `releases/criu-web-access-0.1.0.zip`: paquete distribuible por la sección de descargas del panel; SHA-256 verificado por el servidor.
+- `releases/criu-web-access-0.2.0.zip`: paquete distribuible por la sección de descargas del panel; SHA-256 verificado por el servidor.
 - Fuente del plugin y guía completa: `C:\Users\gioba\OneDrive\Documentos\Auto's\criu-web-access\README.md`.
 
 ## Entorno y operación
@@ -22,6 +22,14 @@ Configurar `CRIU_WEB_ACCESS_PUBLIC_URL` con el origen público HTTPS del Hub. Pe
 El alta verifica el control de WordPress mediante un desafío pero deja el acceso pendiente. El alta o la reinstalación no reactiva un sitio suspendido. La identidad del sitio deriva de su URL canónica; una clave distinta para una URL existente se rechaza. Cambiar permisos o suspender incrementa la generación y revoca las conexiones. Rehabilitar exige nueva autorización. La administración puede revocar también una conexión individual.
 
 Cada token queda ligado a una web. No existe parámetro de cliente para seleccionar otro sitio o una URL de destino; no se exponen herramientas administrativas generales, Notion ni cPanel. El catálogo de herramientas de cliente se construye con sus permisos. La confirmación de cambios se rige por la aplicación y las instrucciones del usuario; WordPress limita los campos y valida capacidades/condiciones, sin depender de la conversación anterior de Telegram.
+
+## Aprobación final de conexiones (0.2.0)
+
+Los códigos se pueden emitir para una web pendiente, pero no para una suspendida. Cada OAuth nuevo crea una conexión `approval=pending` con `active=false`; sus tokens permiten autenticar el MCP y consultar `web_access_status`, sin acceso al contenido. El panel muestra cada solicitud con aplicación declarada, fecha y permisos. `POST /admin/web-access/review`, protegido por sesión administrativa y CSRF, habilita con permisos limitados o rechaza. Aprobar habilita el token vigente sin reconectar; rechazar invalida tokens/códigos y no permite resucitar esa solicitud. Una nueva vinculación exige nueva revisión, incluso en una web ya habilitada.
+
+Las conexiones anteriores se migran conservando las activas como aprobadas y las revocadas como revocadas. La suspensión global también revoca las pendientes. Mantener `active=false` mientras están pendientes impide que un rollback al servidor anterior las habilite.
+
+Despliegue funcional: `55f134f`. Respaldo previo: `/var/backups/criu-web-access/hub-before-final-approval-20261211T180018Z.tar.gz`, imagen `easypanel/criustudio/wp-criu-registry:before-final-approval-20261211`. Pasaron TypeScript, compilación, integración local y arranque con 34 herramientas administrativas, más pilotos reales de aprobación y rechazo sin tocar contenido. La conexión anterior de Codex continúa aprobada. Evidencia: `C:\Users\gioba\OneDrive\Documentos\Auto's\criu-web-access\APROBACION-FINAL.md`.
 
 ## Pruebas
 
