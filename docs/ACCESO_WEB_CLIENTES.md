@@ -31,6 +31,8 @@ Las conexiones anteriores se migran conservando las activas como aprobadas y las
 
 Despliegue funcional: `55f134f`. Respaldo previo: `/var/backups/criu-web-access/hub-before-final-approval-20261211T180018Z.tar.gz`, imagen `easypanel/criustudio/wp-criu-registry:before-final-approval-20261211`. Pasaron TypeScript, compilación, integración local y arranque con 34 herramientas administrativas, más pilotos reales de aprobación y rechazo sin tocar contenido. La conexión anterior de Codex continúa aprobada. Evidencia: `C:\Users\gioba\OneDrive\Documentos\Auto's\criu-web-access\APROBACION-FINAL.md`.
 
+Actualización funcional desplegada `bd75238`: si Criu aprueba menos permisos de los solicitados, una renovación que repita la solicitud inicial devuelve solamente los permisos aprobados. La prueba local confirma que no se restauran permisos descartados ni se fuerza reconexión por esa reducción. Health final HTTP 200, 37 sitios WordPress y 2 conexiones Notion conservadas.
+
 ## Pruebas
 
 `npm run check` y `npm run build`: pasan.
