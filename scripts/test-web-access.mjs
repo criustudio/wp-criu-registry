@@ -121,7 +121,7 @@ try {
   let tokensA = await tokenResponse.json();
   assert.equal((await exchange(a)).status, 400, 'authorization code cannot be reused');
   const initialized = await rpc(tokensA.access_token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-  assert.equal(initialized.status, 200); assert.equal(initialized.data.result.serverInfo.name, 'criu-web-access');
+  assert.equal(initialized.status, 200); assert.equal(initialized.data.result.serverInfo.name, 'tailorpress');
   const list = await rpc(tokensA.access_token, 'tools/list');
   assert.equal(list.data.result.tools.length, 12);
   assert.ok(list.data.result.tools.every(tool => tool.name.startsWith('web_')));

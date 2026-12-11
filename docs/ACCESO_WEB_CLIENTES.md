@@ -56,3 +56,9 @@ Se preservaron 37 sitios WordPress, 2 conexiones Notion y las 34 herramientas ad
 Evidencia detallada e informes sin secretos: `C:\Users\gioba\OneDrive\Documentos\Auto's\criu-web-access\PILOTO-TRIP-SOLUTIONS.md`.
 
 Pendiente: conectar el MCP personalizado en ChatGPT con la cuenta elegida. Los tours de Trip Solutions usan WooCommerce Bookings; se habilitan sus textos e imágenes, y los precios/reglas de reserva necesitan un adaptador propio. No se publicó un complemento en ChatGPT; el camino implementado es el MCP remoto personalizado con OAuth.
+
+## Tailorpress · 0.2.1
+
+El usuario renombró el producto a Tailorpress el 11 de diciembre de 2026. El plugin, menú, pantalla, OAuth, nombre anunciado del MCP y descarga del panel usan el nuevo nombre. Se conservan los endpoints, identificadores y almacenamiento para actualizar sin reconectar. Repositorio privado del plugin: https://github.com/criustudio/tailorpress. Release v0.2.1: ZIP tailorpress-0.2.1.zip, SHA-256 724BC56C9DDDFB655464B535810DC366930697A1397F9AECC8DFCA2539D725B4. Se mantienen los paquetes anteriores.
+
+Verificación local de esta revisión: PHP/fixtures, TypeScript/build, integración OAuth/aprobación/rechazo y arranque con 34 herramientas previas correctos. La prueba de arranque verifica la descarga del nuevo ZIP. Este cambio no amplía permisos ni modifica operaciones de contenido. Consultar ESTADO-PROYECTO.md local para el resultado del despliegue.

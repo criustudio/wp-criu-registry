@@ -24,7 +24,7 @@ const loginSchema = z.object({
 });
 
 const pluginPackages = [
-  { id: "web-access", name: "Acceso Criu", version: "0.2.0", file: "criu-web-access-0.2.0.zip", sha256: "AF0D344763CF77910785CD04A5A9A00C9CE45117B0029EF37E36FFA32493144E", description: "Vincula WordPress con Codex y ChatGPT; Criu habilita o rechaza cada conexión después de la autenticación." },
+  { id: "web-access", name: "Tailorpress", version: "0.2.1", file: "tailorpress-0.2.1.zip", sha256: "724BC56C9DDDFB655464B535810DC366930697A1397F9AECC8DFCA2539D725B4", description: "Vincula WordPress con Codex y ChatGPT; Criu habilita o rechaza cada conexión después de la autenticación." },
   { id: "codex-bridge", name: "Codex WP Admin Bridge", version: "0.4.0", file: "codex-wp-admin-bridge-0.4.0.zip", sha256: "255FBC9DDB3510A84261D213A173C3DA796E5CFBFCB5E161ABD3F4BCC15659A8", description: "Conecta el sitio WordPress con el Bridge del Hub." },
   { id: "webmaster-ia", name: "Criu Asistente Comercial", version: "0.4.4", file: "criu-asistente-comercial-0.4.4.zip", sha256: "94D43D97409C353981D34ACF49245133F00EFFFA9B2FAA5915B2B846100F759F", description: "Vincula el sitio con Webmaster IA y las invitaciones de Telegram." },
 ] as const;

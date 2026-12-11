@@ -39,7 +39,7 @@ try {
   const archive = await fetch(origin + '/api/admin/plugins/web-access/download', { headers: { cookie } });
   assert.equal(archive.status, 200); assert.match(archive.headers.get('content-type'), /zip/);
   const sha = createHash('sha256').update(Buffer.from(await archive.arrayBuffer())).digest('hex').toUpperCase();
-  assert.equal(sha, 'AF0D344763CF77910785CD04A5A9A00C9CE45117B0029EF37E36FFA32493144E');
+  assert.equal(sha, '724BC56C9DDDFB655464B535810DC366930697A1397F9AECC8DFCA2539D725B4');
   const html = await (await fetch(origin + '/admin', { headers: { cookie } })).text(); assert.ok(html.includes('/admin/web-access'));
   assert.equal((await fetch(origin + '/admin/web-access', { headers: { cookie } })).status, 200);
   console.log(`PASS: real entrypoint, ${summary.tool_count} legacy tools, original auth, customer OAuth discovery, admin navigation and checksum-verified WordPress ZIP download.`);
