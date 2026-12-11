@@ -63,5 +63,5 @@ try {
   assert.ok(handling, 'Codex used the authorization flow');
   const servers = JSON.parse(execFileSync(codex, ['mcp', 'list', '--json'], { encoding: 'utf8', windowsHide: true }));
   const server = servers.find(item => item.name === name); assert.ok(server);
-  console.log(JSON.stringify({ name, enabled: server.enabled, auth_status: server.auth_status, oauth_login_completed: true, mcp_url: origin + '/web-access/mcp' }));
+  console.log(JSON.stringify({ name, enabled: server.enabled, auth_status: server.auth_status, oauth_login_completed: true, approval: 'pending', message: 'Criu debe revisar y habilitar esta nueva conexión en su panel.', mcp_url: origin + '/web-access/mcp' }));
 } finally { await admin.close().catch(() => {}); }

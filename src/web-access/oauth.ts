@@ -42,7 +42,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
     this.store.save();
     res.cookie("criu_web_flow", id, { httpOnly: true, secure: this.origin.startsWith("https:"), sameSite: "lax", path: "/web-access/login", maxAge: 600_000 });
     const destination = new URL(params.redirectUri);
-    page(res, "Conectar tu web", `<section><p>La aplicación <strong>${escapeHtml(client.client_name ?? "MCP")}</strong> solicita acceso al contenido de una web.</p><p>Destino de conexión: <code>${escapeHtml(destination.origin)}</code>.</p><p>Copia un código de conexión desde <strong>WordPress → Acceso Criu → Crear acceso</strong>. Solo se concederán los permisos que Criu haya habilitado para esa web.</p><form method="post" action="/web-access/login"><input type="hidden" name="flow" value="${id}"><label>Código de conexión<input type="password" name="code" required autocomplete="off"></label><button>Autorizar conexión</button></form></section>`);
+    page(res, "Conectar tu web", `<section><p>La aplicación <strong>${escapeHtml(client.client_name ?? "MCP")}</strong> solicita vincular una web.</p><p>Destino de conexión: <code>${escapeHtml(destination.origin)}</code>.</p><p>Copia un código desde <strong>WordPress → Acceso Criu → Crear acceso</strong>. Completarás la autenticación y tu solicitud quedará <strong>pendiente de aprobación de Criu</strong>. Podrás consultar o editar contenido cuando Criu la habilite.</p><form method="post" action="/web-access/login"><input type="hidden" name="flow" value="${id}"><label>Código de conexión<input type="password" name="code" required autocomplete="off"></label><button>Vincular y solicitar acceso</button></form></section>`);
   }
   registerLogin(app: Express) {
     app.post("/web-access/login", express.urlencoded({ extended: false, limit: "8kb" }), (req, res) => {
@@ -53,11 +53,11 @@ export class WebAccessOAuth implements OAuthServerProvider {
       const ticket = this.store.data.tickets.find(item => item.hash === ticketHash && item.expiresAt > Date.now());
       try {
         if (!flow || !ticket) throw new Error("Código incorrecto, usado o vencido. Crea uno nuevo desde WordPress.");
-        const site = this.store.activeSite(ticket.siteId);
+        const site = this.store.connectableSite(ticket.siteId);
         if (ticket.generation !== site.generation) throw new Error("Crea un código nuevo desde WordPress.");
         const scopes = flow.scopes.filter(scope => site.scopes.includes(scope as typeof contentScopes[number]));
         if (!scopes.includes("content.read")) throw new Error("Falta habilitar la lectura de contenido.");
-        const grant: Grant = { id: opaque(), siteId: site.id, generation: site.generation, clientId: flow.clientId, scopes, active: true, createdAt: Date.now() };
+        const grant: Grant = { id: opaque(), siteId: site.id, generation: site.generation, clientId: flow.clientId, scopes, active: false, approval: "pending", createdAt: Date.now() };
         const code = opaque();
         this.store.data.grants.push(grant);
         this.store.data.codes.push({ hash: digest(code), grantId: grant.id, clientId: flow.clientId, redirectUri: flow.redirectUri, challenge: flow.challenge, expiresAt: Date.now() + 60_000 });
@@ -76,7 +76,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
   private code(clientId: string, code: string) {
     const record = this.store.data.codes.find(item => item.hash === digest(code) && item.clientId === clientId && item.expiresAt > Date.now());
     if (!record) throw new InvalidGrantError("Código usado o vencido.");
-    this.store.activeGrant(record.grantId);
+    this.store.authenticatedGrant(record.grantId);
     return record;
   }
   async challengeForAuthorizationCode(client: OAuthClientInformationFull, code: string) { return this.code(client.client_id, code).challenge; }
@@ -94,7 +94,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
     this.target(resource);
     const record = this.code(client.client_id, code);
     if (redirectUri !== record.redirectUri) throw new InvalidGrantError("El destino no coincide.");
-    const { grant } = this.store.activeGrant(record.grantId);
+    const { grant } = this.store.authenticatedGrant(record.grantId);
     this.store.data.codes = this.store.data.codes.filter(item => item !== record);
     return this.tokens(grant);
   }
@@ -102,7 +102,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
     this.target(resource);
     const record = this.store.data.tokens.find(item => item.hash === digest(raw) && item.clientId === client.client_id && item.kind === "refresh" && item.expiresAt > Date.now());
     if (!record) throw new InvalidGrantError("Vuelve a conectar tu web.");
-    const { grant } = this.store.activeGrant(record.grantId);
+    const { grant } = this.store.authenticatedGrant(record.grantId);
     if (scopes && (scopes.length !== grant.scopes.length || !scopes.every(scope => grant.scopes.includes(scope)))) throw new InvalidScopeError("Vuelve a autorizar para cambiar permisos.");
     this.store.data.tokens = this.store.data.tokens.filter(item => item.grantId !== grant.id);
     return this.tokens(grant);
@@ -111,7 +111,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
     const record = this.store.data.tokens.find(item => item.hash === digest(raw) && item.kind === "access" && item.expiresAt > Date.now());
     if (!record) throw new InvalidTokenError("Acceso vencido o inválido.");
     try {
-      const { grant } = this.store.activeGrant(record.grantId);
+      const { grant } = this.store.authenticatedGrant(record.grantId);
       return { token: raw, clientId: record.clientId, scopes: grant.scopes, expiresAt: Math.floor(record.expiresAt / 1000), resource: this.resource, extra: { grantId: grant.id, siteId: grant.siteId } };
     } catch { throw new InvalidTokenError("El acceso a esta web fue suspendido o revocado."); }
   }
@@ -119,7 +119,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
     const record = this.store.data.tokens.find(item => item.hash === digest(request.token) && item.clientId === client.client_id);
     if (record) {
       const grant = this.store.data.grants.find(item => item.id === record.grantId);
-      if (grant) grant.active = false;
+      if (grant) { grant.active = false; grant.approval = "revoked"; }
       this.store.data.tokens = this.store.data.tokens.filter(item => item.grantId !== record.grantId);
       this.store.save();
     }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -8,6 +8,7 @@ import { registerWebAccessRoutes } from '../dist/web-access/routes.js';
 import { loadConfig } from '../dist/config.js';
 import { createAdminSessionValue } from '../dist/lib/auth.js';
 import { publicAddress, normalizeSiteUrl } from '../dist/web-access/network.js';
+import { WebAccessStore } from '../dist/web-access/store.js';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'criu-web-access-test-'));
 const config = loadConfig({ HUB_STATE_FILE: path.join(dir, 'hub.json'), ADMIN_SESSION_SECRET: randomBytes(32).toString('hex'), NOTION_CONNECTIONS_JSON: '[]' });
@@ -74,6 +75,16 @@ async function rpc(token, method, params) {
   const data = text.startsWith('event:') ? JSON.parse(text.split('\n').find(line => line.startsWith('data:')).slice(5)) : JSON.parse(text);
   return { status: response.status, data };
 }
+async function accessStatus(token) {
+  const response = await rpc(token, 'tools/call', { name: 'web_access_status', arguments: {} });
+  assert.equal(response.status, 200); return JSON.parse(response.data.result.content[0].text);
+}
+async function review(grantId, action = 'approve', scopes = ['content.read', 'pages.write', 'products.write', 'media.write']) {
+  const html = await (await fetch(origin + '/admin/web-access', { headers: { cookie: adminCookie } })).text();
+  const body = new URLSearchParams({ csrf: csrfFrom(html), grant_id: grantId, action });
+  scopes.forEach(scope => body.append('scopes', scope));
+  return form('/admin/web-access/review', body);
+}
 try {
   for (const address of ['127.0.0.1', '10.0.0.1', '172.16.1.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '224.0.0.1', '::1', '::ffff:127.0.0.1', 'fc00::1', 'fe80::1', '2001:db8::1', '2002:7f00:1::']) assert.equal(publicAddress(address), false, address);
   for (const address of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(publicAddress(address), true, address);
@@ -91,11 +102,11 @@ try {
     const data = await response.json(); assert.equal(data.status, 'pending');
     assert.ok(!JSON.stringify(data).includes(secret));
     const site = store.data.sites.find(item => item.id === data.site_id); sites.push(site);
-    assert.equal((await json('/web-access/v1/ticket', {}, signed('/web-access/v1/ticket', site))).status, 403, 'registration never grants service access');
+    assert.equal((await json('/web-access/v1/ticket', {}, signed('/web-access/v1/ticket', site))).status, 200, 'pending sites can finish linking before the final admin decision');
   }
   const [siteA, siteB] = sites;
   assert.equal((await form('/admin/web-access/site', { site_id: siteA.id, action: 'activate' })).status, 403, 'admin change requires CSRF');
-  await activate(siteA); await activate(siteB, ['content.read']);
+  await activate(siteB, ['content.read']);
   const headers = signed('/web-access/v1/status', siteA);
   assert.equal((await json('/web-access/v1/status', {}, headers)).status, 200);
   assert.equal((await json('/web-access/v1/status', {}, headers)).status, 401, 'plugin signature cannot be replayed');
@@ -107,24 +118,53 @@ try {
   assert.equal((await exchange(a, { client_id: c2.client_id })).status, 400, 'authorization code cannot be exchanged by another client');
   assert.equal((await exchange(a, { resource: origin + '/mcp' })).status, 400, 'token audience cannot be changed to internal hub');
   const tokenResponse = await exchange(a); assert.equal(tokenResponse.status, 200);
-  const tokensA = await tokenResponse.json();
+  let tokensA = await tokenResponse.json();
   assert.equal((await exchange(a)).status, 400, 'authorization code cannot be reused');
   const initialized = await rpc(tokensA.access_token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
   assert.equal(initialized.status, 200); assert.equal(initialized.data.result.serverInfo.name, 'criu-web-access');
   const list = await rpc(tokensA.access_token, 'tools/list');
-  assert.equal(list.data.result.tools.length, 11);
+  assert.equal(list.data.result.tools.length, 12);
   assert.ok(list.data.result.tools.every(tool => tool.name.startsWith('web_')));
   assert.ok(!list.data.result.tools.some(tool => /raw|rest_proxy|file|notion|cpanel|delete/.test(tool.name)));
+  const pending = await accessStatus(tokensA.access_token);
+  assert.equal(pending.status, 'pending'); assert.equal(pending.enabled, false); assert.equal(siteA.status, 'pending');
+  assert.equal(store.data.grants.find(item => item.id === pending.request_id).active, false, 'a rollback to the previous server cannot enable a pending connection');
+  const callsBeforeApproval = calls.length;
+  for (const [name, args] of [['web_get_content', { id: 7 }], ['web_update_content', { id: 7, expected_version: 'a'.repeat(64), changes: { title: 'blocked' } }]]) {
+    const blocked = await rpc(tokensA.access_token, 'tools/call', { name, arguments: args });
+    assert.equal(blocked.data.result.isError, true); assert.match(blocked.data.result.content[0].text, /pendiente de aprobación/);
+  }
+  assert.equal(calls.length, callsBeforeApproval, 'no WordPress request before approval, including read requests');
+  assert.equal((await form('/admin/web-access/review', { grant_id: pending.request_id, action: 'approve' }, '')).status, 401);
+  assert.equal((await form('/admin/web-access/review', { grant_id: pending.request_id, action: 'approve' })).status, 403);
+  const pendingRefresh = await form('/token', { grant_type: 'refresh_token', client_id: c1.client_id, refresh_token: tokensA.refresh_token, resource: origin + '/web-access/mcp' }, '');
+  assert.equal(pendingRefresh.status, 200); tokensA = await pendingRefresh.json();
+  assert.equal((await accessStatus(tokensA.access_token)).status, 'pending', 'refresh never approves a pending connection');
+  assert.equal((await review(pending.request_id)).status, 303);
+  assert.equal(siteA.status, 'active');
+  assert.equal((await accessStatus(tokensA.access_token)).enabled, true, 'the same authenticated connection becomes usable after approval');
   const get = await rpc(tokensA.access_token, 'tools/call', { name: 'web_get_content', arguments: { id: 7, site_id: siteB.id, url: siteB.url } });
   assert.equal(get.data.result.isError, undefined);
   assert.equal(calls.at(-1).url, siteA.url + '/wp-json/criu-web-access/v1/operate', 'client input cannot select another website');
   assert.equal(calls.at(-1).parsed.args.site_id, undefined);
   const image = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: { filename: 'test.png', mime_type: 'image/png', data_base64: 'A'.repeat(200000) } });
   assert.equal(image.status, 200, 'MCP supports image requests larger than default Express 100 KB');
+  const rejectedAuth = await authorize(siteA, c1, await ticket(siteA));
+  const rejectedTokens = await (await exchange(rejectedAuth)).json();
+  const toReject = await accessStatus(rejectedTokens.access_token);
+  assert.equal(toReject.status, 'pending', 'a new connection on an approved website still needs final approval');
+  assert.equal((await review(toReject.request_id, 'reject')).status, 303);
+  assert.equal((await rpc(rejectedTokens.access_token, 'tools/list')).status, 401, 'rejection invalidates access tokens');
+  assert.equal((await form('/token', { grant_type: 'refresh_token', client_id: c1.client_id, refresh_token: rejectedTokens.refresh_token }, '')).status, 400, 'rejected connections cannot renew');
+  assert.equal((await review(toReject.request_id, 'approve')).status, 409, 'a rejected request cannot be resurrected');
+  assert.equal((await accessStatus(tokensA.access_token)).enabled, true, 'rejecting a new link leaves the previous approved link intact');
   const b = await authorize(siteB, c2, await ticket(siteB));
   const tokensB = await (await exchange(b)).json();
   const listB = await rpc(tokensB.access_token, 'tools/list');
-  assert.equal(listB.data.result.tools.length, 7);
+  assert.equal(listB.data.result.tools.length, 8);
+  const pendingB = await accessStatus(tokensB.access_token);
+  assert.equal((await review(pendingB.request_id, 'approve', ['content.read', 'pages.write', 'media.write'])).status, 303);
+  assert.deepEqual((await accessStatus(tokensB.access_token)).scopes, ['content.read'], 'approval cannot exceed the consent or site policy');
   const before = calls.length;
   const forbidden = await rpc(tokensB.access_token, 'tools/call', { name: 'web_update_content', arguments: { id: 7, expected_version: 'a'.repeat(64), changes: { title: 'blocked' } } });
   assert.ok(forbidden.data.result?.isError || forbidden.data.error); assert.equal(calls.length, before);
@@ -139,9 +179,19 @@ try {
   assert.equal((await rpc(tokensB.access_token, 'tools/list')).status, 200, 'other customer remains connected');
   await activate(siteA);
   assert.equal((await rpc(refreshed.access_token, 'tools/list')).status, 401, 'reactivation does not restore revoked sessions');
+  const staleAuth = await authorize(siteA, c1, await ticket(siteA));
+  const staleGrant = store.data.grants.find(item => item.clientId === c1.client_id && item.approval === 'pending');
+  await review(staleGrant.id, 'reject');
+  assert.equal((await exchange(staleAuth)).status, 400, 'rejection also blocks an authorization code not yet exchanged');
+  const legacyDir = mkdtempSync(path.join(dir, 'legacy-'));
+  const legacy = JSON.parse(JSON.stringify(store.data));
+  for (const grant of legacy.grants) delete grant.approval;
+  writeFileSync(path.join(legacyDir, 'web-access-state.json'), JSON.stringify(legacy));
+  const migrated = new WebAccessStore(path.join(legacyDir, 'hub.json'));
+  for (const grant of migrated.data.grants) assert.equal(grant.approval, grant.active ? 'approved' : 'revoked', 'preserve existing approved connections without enabling revoked ones');
   const persisted = readFileSync(store.file, 'utf8');
   for (const secret of [tokensA.access_token, tokensA.refresh_token, refreshed.access_token, refreshed.refresh_token]) assert.ok(!persisted.includes(secret), 'access and refresh secrets are stored as hashes');
-  console.log('PASS: onboarding, manual activation, signed plugin calls, OAuth + PKCE, client/resource binding, one-use codes, isolated sites/tools, image size, refresh rotation, suspension and token hashing.');
+  console.log('PASS: complete OAuth while pending, no WordPress access before final approval, approval without reconnection, rejection, scope limits, legacy migration, signatures/PKCE, site isolation, renewal and suspension.');
 } finally {
   listener.closeAllConnections();
   await new Promise(resolve => listener.close(resolve));

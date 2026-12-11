@@ -10,6 +10,8 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 const origin = 'https://mcp.criu.com.co';
 const site = 'tripsolutions';
 const elementorPage = Number(process.env.CRIU_PILOT_ELEMENTOR_PAGE_ID ?? 0);
+const approvalOnly = process.env.CRIU_PILOT_APPROVAL_ONLY === '1';
+const rejectOnly = process.env.CRIU_PILOT_REJECT_ONLY === '1';
 const configFile = path.join(os.homedir(), '.codex', 'config.toml');
 function configSection(name) {
   let section = ''; const values = {};
@@ -28,7 +30,7 @@ const customer = new Client({ name: 'criu-trip-pilot-customer', version: '0.1.0'
 const report = { date: '2026-12-11', site: 'https://tripsolutions.co/', checks: [], temporaryObjects: [], cleaned: [] };
 const reportDir = process.env.CRIU_PILOT_REPORT_DIR ?? path.resolve("C:/Users/gioba/OneDrive/Documentos/Auto's/criu-web-access/reports");
 mkdirSync(reportDir, { recursive: true });
-const reportFile = path.join(reportDir, elementorPage ? 'trip-solutions-elementor-pilot-2026-12-11.json' : 'trip-solutions-pilot-2026-12-11.json');
+const reportFile = path.join(reportDir, rejectOnly ? 'trip-solutions-rejection-pilot-2026-12-11.json' : approvalOnly ? 'trip-solutions-approval-pilot-2026-12-11.json' : elementorPage ? 'trip-solutions-elementor-pilot-2026-12-11.json' : 'trip-solutions-pilot-2026-12-11.json');
 function saveReport() { writeFileSync(reportFile, JSON.stringify(report, null, 2)); }
 function check(message) { report.checks.push(message); console.log('PASS:', message); saveReport(); }
 function resultData(result) {
@@ -49,7 +51,7 @@ async function wp(route, method = 'GET', body, params) {
   if (response.status >= 300) throw new Error(`WordPress ${response.status}: ${response.data?.message ?? 'request rejected'}`);
   return response.data;
 }
-async function tool(name, args = {}) { await paceWordPress(); return resultData(await customer.callTool({ name, arguments: args })); }
+async function tool(name, args = {}) { if (name !== 'web_access_status') await paceWordPress(); return resultData(await customer.callTool({ name, arguments: args })); }
 async function form(route, body, cookie = '') {
   return fetch(origin + route, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', ...(cookie ? { cookie } : {}) }, body: new URLSearchParams(body), redirect: 'manual' });
 }
@@ -68,11 +70,7 @@ try {
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const panel = await (await fetch(origin + '/admin/web-access', { headers: { cookie } })).text();
   const csrf = panel.match(/name="csrf" value="([^"]+)"/)[1];
-  const activation = new URLSearchParams({ csrf, site_id: connection.site_id, action: 'activate' });
-  for (const scope of ['content.read', 'pages.write', 'products.write', 'media.write']) activation.append('scopes', scope);
-  assert.equal((await form('/admin/web-access/site', activation, cookie)).status, 303);
-  const status = await wp('/criu-web-access/v1/connection'); assert.equal(status.status, 'active');
-  check('Trip Solutions synchronized and manually enabled with content permissions');
+  check('Trip Solutions synchronized before authenticating; no preliminary activation');
   const ticket = await wp('/criu-web-access/v1/connection/ticket', 'POST', {});
   oauth = await (await json('/register', { client_name: 'Acceso Criu · piloto temporal Trip Solutions', redirect_uris: ['http://127.0.0.1:7777/callback'], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] })).json();
   const verifier = randomBytes(32).toString('base64url');
@@ -85,10 +83,25 @@ try {
   const tokenResponse = await form('/token', { grant_type: 'authorization_code', client_id: oauth.client_id, code: callback.searchParams.get('code'), code_verifier: verifier, redirect_uri: oauth.redirect_uris[0], resource: origin + '/web-access/mcp' });
   assert.equal(tokenResponse.status, 200); tokens = await tokenResponse.json();
   await customer.connect(new StreamableHTTPClientTransport(new URL(origin + '/web-access/mcp'), { requestInit: { headers: { authorization: 'Bearer ' + tokens.access_token } } }));
+  const pending = await tool('web_access_status'); assert.equal(pending.status, 'pending'); assert.equal(pending.enabled, false);
+  const blocked = await customer.callTool({ name: 'web_get_content', arguments: { id: 75 } });
+  assert.equal(blocked.isError, true); assert.match(blocked.content[0].text, /pendiente de aprobación/);
+  check('OAuth and MCP completed while pending; a content read was blocked before the final decision');
+  const review = new URLSearchParams({ csrf, grant_id: pending.request_id, action: rejectOnly ? 'reject' : 'approve' });
+  for (const scope of ['content.read', 'pages.write', 'products.write', 'media.write']) review.append('scopes', scope);
+  assert.equal((await form('/admin/web-access/review', review, cookie)).status, 303);
+  if (rejectOnly) {
+    const denied = await fetch(origin + '/web-access/mcp', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + tokens.access_token, accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+    assert.equal(denied.status, 401);
+    check('Final rejection invalidated the authenticated connection immediately');
+  } else {
+  assert.equal((await tool('web_access_status')).enabled, true);
   const capabilities = await tool('web_capabilities'); assert.equal(capabilities.site, 'https://tripsolutions.co');
-  const catalog = await customer.listTools(); assert.equal(catalog.tools.length, 11);
-  check('Real HTTPS OAuth/PKCE and MCP SDK client reach only Trip Solutions with 11 content tools');
-  if (elementorPage) {
+  const catalog = await customer.listTools(); assert.equal(catalog.tools.length, 12);
+  check('Final approval enabled a real WordPress read with the same OAuth credentials and no reconnection');
+  if (approvalOnly) {
+    check('Approval-only pilot completed without creating or modifying WordPress content');
+  } else if (elementorPage) {
     const current = await tool('web_get_content', { id: elementorPage });
     assert.equal(current.title, 'Prueba temporal Elementor Acceso Criu'); assert.equal(current.status, 'draft');
     report.temporaryObjects.push({ type: 'page', id: elementorPage }); saveReport();
@@ -129,6 +142,7 @@ try {
   await tool('web_update_product', { id: product.id, expected_version: current.version, changes: { images: [{ id: image.id }] } });
   const withImage = await wp('/wc/v3/products/' + product.id); assert.equal(withImage.images[0].id, image.id);
   check('Customer MCP uploaded an image and assigned it to the temporary product');
+  }
   }
 } catch (error) {
   report.error = error.message; saveReport(); console.error('PILOT ERROR:', error.message); process.exitCode = 1;
