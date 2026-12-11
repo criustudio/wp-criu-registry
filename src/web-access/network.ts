@@ -26,7 +26,7 @@ export async function publicJson(url: URL, method: "GET" | "POST", body?: string
   const chosen = addresses[0];
   return new Promise<any>((resolve, reject) => {
     const request = https.request(url, {
-      method, headers: { ...headers, ...(body ? { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) } : {}) },
+      method, headers: { "Accept": "application/json", "User-Agent": "Acceso-Criu/0.1.0 (+https://mcp.criu.com.co)", ...headers, ...(body ? { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) } : {}) },
       lookup: ((_host: unknown, options: any, callback: any) => options?.all ? callback(null, [chosen]) : callback(null, chosen.address, chosen.family)) as any,
     }, response => {
       const chunks: Buffer[] = []; let length = 0;
@@ -38,7 +38,13 @@ export async function publicJson(url: URL, method: "GET" | "POST", body?: string
       response.on("error", reject);
       response.on("end", () => {
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          const text = Buffer.concat(chunks).toString("utf8");
+          let parsed: any;
+          try { parsed = JSON.parse(text); }
+          catch {
+            if (response.statusCode === 429) throw new Error("WordPress limitó temporalmente las solicitudes (HTTP 429). Espera antes de volver a consultar.");
+            throw new Error(`WordPress devolvió una respuesta no JSON (HTTP ${response.statusCode}). Comprueba el resultado antes de reintentar un cambio.`);
+          }
           if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) throw new Error(typeof parsed?.message === "string" ? parsed.message.replace(/<[^>]*>/g, "").slice(0, 400) : `WordPress rechazó la operación (${response.statusCode}).`);
           resolve(parsed);
         } catch (error) { reject(error); }
