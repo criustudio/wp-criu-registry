@@ -9,12 +9,15 @@ import { NotionHub } from "./notion.js";
 import { WordPressHub } from "./wordpress.js";
 import { CPanelHub } from "./cpanel.js";
 import { registerCommercialRoutes } from "./commercial.js";
+import { registerWebAccessRoutes } from "./web-access/routes.js";
 
 const config = loadConfig();
-const app = createMcpExpressApp({
+const app = express();
+app.use("/web-access/mcp", express.json({ limit: "2mb" }));
+app.use(createMcpExpressApp({
   host: "0.0.0.0",
   allowedHosts: config.allowedHosts.length > 0 ? config.allowedHosts : undefined,
-});
+}));
 const store = new StateStore(config);
 const wordPressHub = new WordPressHub(store);
 const cPanelHub = new CPanelHub(store);
@@ -66,6 +69,7 @@ function authMiddleware(req: Request, res: Response, next: NextFunction) {
 registerAdminRoutes(app, { config, store, getNotionHub, wordPressHub, cPanelHub });
 registerWordPressRegistryRoutes(app, { config, wordPressHub });
 registerCommercialRoutes(app, config);
+registerWebAccessRoutes(app, config);
 
 app.get("/", (_req, res) => {
   res.json({

@@ -1,0 +1,150 @@
+import assert from 'node:assert/strict';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { registerWebAccessRoutes } from '../dist/web-access/routes.js';
+import { loadConfig } from '../dist/config.js';
+import { createAdminSessionValue } from '../dist/lib/auth.js';
+import { publicAddress, normalizeSiteUrl } from '../dist/web-access/network.js';
+
+const dir = mkdtempSync(path.join(os.tmpdir(), 'criu-web-access-test-'));
+const config = loadConfig({ HUB_STATE_FILE: path.join(dir, 'hub.json'), ADMIN_SESSION_SECRET: randomBytes(32).toString('hex'), NOTION_CONNECTIONS_JSON: '[]' });
+const secrets = new Map();
+const calls = [];
+const app = express();
+app.use(express.json({ limit: '2mb' }));
+const listener = app.listen(0, '127.0.0.1');
+await new Promise(resolve => listener.once('listening', resolve));
+const origin = `http://127.0.0.1:${listener.address().port}`;
+const { store } = registerWebAccessRoutes(app, config, {
+  origin,
+  request: async (url, method, body, headers) => {
+    if (url.pathname.endsWith('/challenge')) return { proof: createHmac('sha256', secrets.get(url.origin)).update(url.searchParams.get('nonce')).digest('hex') };
+    const parsed = JSON.parse(body);
+    const expected = createHmac('sha256', secrets.get(url.origin)).update(`${headers['X-Criu-Time']}.${headers['X-Criu-Nonce']}.${body}`).digest('hex');
+    assert.equal(headers['X-Criu-Signature'], expected);
+    calls.push({ url: url.href, parsed });
+    return { site: url.origin, operation: parsed.operation, result: 'ok' };
+  },
+});
+const adminCookie = `mcp_hub_admin=${createAdminSessionValue(config.adminSessionSecret)}`;
+const csrfFrom = html => html.match(/name="csrf" value="([^"]+)"/)[1];
+const json = (route, body, headers = {}) => fetch(origin + route, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+const form = (route, body, cookie = adminCookie) => fetch(origin + route, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie }, body: new URLSearchParams(body), redirect: 'manual' });
+const hash = value => createHash('sha256').update(value).digest('base64url');
+function signed(route, site, body = {}) {
+  const time = String(Math.floor(Date.now() / 1000)), nonce = randomUUID();
+  return { 'X-Criu-Site': site.id, 'X-Criu-Time': time, 'X-Criu-Nonce': nonce, 'X-Criu-Signature': createHmac('sha256', site.secret).update(`${time}.${nonce}.${route}.${JSON.stringify(body)}`).digest('hex') };
+}
+async function activate(site, scopes = ['content.read', 'pages.write', 'products.write', 'media.write']) {
+  const html = await (await fetch(origin + '/admin/web-access', { headers: { cookie: adminCookie } })).text();
+  const body = new URLSearchParams({ csrf: csrfFrom(html), site_id: site.id, action: 'activate' });
+  scopes.forEach(scope => body.append('scopes', scope));
+  assert.equal((await form('/admin/web-access/site', body)).status, 303);
+}
+async function client(name) {
+  const response = await json('/register', { client_name: name, redirect_uris: ['http://127.0.0.1:7777/callback'], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] });
+  assert.equal(response.status, 201);
+  return response.json();
+}
+async function authorize(site, clientInfo, code) {
+  const verifier = randomBytes(32).toString('base64url');
+  const query = new URLSearchParams({ client_id: clientInfo.client_id, response_type: 'code', redirect_uri: clientInfo.redirect_uris[0], code_challenge: hash(verifier), code_challenge_method: 'S256', resource: origin + '/web-access/mcp', state: 'test-state' });
+  const response = await fetch(origin + '/authorize?' + query, { redirect: 'manual' });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.get('set-cookie').split(';')[0];
+  const flow = (await response.text()).match(/name="flow" value="([^"]+)"/)[1];
+  assert.equal((await form('/web-access/login', { flow, code }, '')).status, 400, 'login binds consent to browser cookie');
+  const login = await form('/web-access/login', { flow, code }, cookie);
+  assert.equal(login.status, 302);
+  const result = new URL(login.headers.get('location'));
+  assert.equal(result.searchParams.get('state'), 'test-state');
+  assert.equal((await form('/web-access/login', { flow, code }, cookie)).status, 400, 'ticket and login flow are single-use');
+  return { verifier, code: result.searchParams.get('code'), client: clientInfo };
+}
+async function exchange(auth, changes = {}) {
+  return form('/token', { grant_type: 'authorization_code', code: auth.code, code_verifier: auth.verifier, client_id: auth.client.client_id, redirect_uri: auth.client.redirect_uris[0], resource: origin + '/web-access/mcp', ...changes }, '');
+}
+async function rpc(token, method, params) {
+  const response = await json('/web-access/mcp', { jsonrpc: '2.0', id: randomUUID(), method, ...(params ? { params } : {}) }, { authorization: 'Bearer ' + token, accept: 'application/json, text/event-stream' });
+  if (!response.ok) return { status: response.status, data: await response.text() };
+  const text = await response.text();
+  const data = text.startsWith('event:') ? JSON.parse(text.split('\n').find(line => line.startsWith('data:')).slice(5)) : JSON.parse(text);
+  return { status: response.status, data };
+}
+try {
+  for (const address of ['127.0.0.1', '10.0.0.1', '172.16.1.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '224.0.0.1', '::1', '::ffff:127.0.0.1', 'fc00::1', 'fe80::1', '2001:db8::1', '2002:7f00:1::']) assert.equal(publicAddress(address), false, address);
+  for (const address of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) assert.equal(publicAddress(address), true, address);
+  assert.throws(() => normalizeSiteUrl('http://example.org'));
+  assert.equal(normalizeSiteUrl('https://example.org/wordpress/'), 'https://example.org/wordpress');
+  assert.equal((await fetch(origin + '/admin/web-access')).status, 401);
+  assert.equal((await json('/web-access/mcp', {})).status, 401);
+  const metadata = await (await fetch(origin + '/.well-known/oauth-protected-resource/web-access/mcp')).json();
+  assert.equal(metadata.resource, origin + '/web-access/mcp');
+  const sites = [];
+  for (const label of ['site-a', 'site-b']) {
+    const url = `https://${label}.example.org`, secret = randomBytes(32).toString('hex'); secrets.set(url, secret);
+    const response = await json('/web-access/v1/register', { site_url: url, label, secret });
+    assert.equal(response.status, 200);
+    const data = await response.json(); assert.equal(data.status, 'pending');
+    assert.ok(!JSON.stringify(data).includes(secret));
+    const site = store.data.sites.find(item => item.id === data.site_id); sites.push(site);
+    assert.equal((await json('/web-access/v1/ticket', {}, signed('/web-access/v1/ticket', site))).status, 403, 'registration never grants service access');
+  }
+  const [siteA, siteB] = sites;
+  assert.equal((await form('/admin/web-access/site', { site_id: siteA.id, action: 'activate' })).status, 403, 'admin change requires CSRF');
+  await activate(siteA); await activate(siteB, ['content.read']);
+  const headers = signed('/web-access/v1/status', siteA);
+  assert.equal((await json('/web-access/v1/status', {}, headers)).status, 200);
+  assert.equal((await json('/web-access/v1/status', {}, headers)).status, 401, 'plugin signature cannot be replayed');
+  assert.equal((await json('/web-access/v1/status', {}, { ...signed('/web-access/v1/status', siteA), 'X-Criu-Site': siteB.id })).status, 401, 'signature is site-bound');
+  const c1 = await client('Codex Test'), c2 = await client('ChatGPT Test');
+  const ticket = async site => (await (await json('/web-access/v1/ticket', {}, signed('/web-access/v1/ticket', site))).json()).code;
+  const a = await authorize(siteA, c1, await ticket(siteA));
+  assert.equal((await exchange(a, { code_verifier: randomBytes(32).toString('base64url') })).status, 400, 'wrong PKCE denied');
+  assert.equal((await exchange(a, { client_id: c2.client_id })).status, 400, 'authorization code cannot be exchanged by another client');
+  assert.equal((await exchange(a, { resource: origin + '/mcp' })).status, 400, 'token audience cannot be changed to internal hub');
+  const tokenResponse = await exchange(a); assert.equal(tokenResponse.status, 200);
+  const tokensA = await tokenResponse.json();
+  assert.equal((await exchange(a)).status, 400, 'authorization code cannot be reused');
+  const initialized = await rpc(tokensA.access_token, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  assert.equal(initialized.status, 200); assert.equal(initialized.data.result.serverInfo.name, 'criu-web-access');
+  const list = await rpc(tokensA.access_token, 'tools/list');
+  assert.equal(list.data.result.tools.length, 11);
+  assert.ok(list.data.result.tools.every(tool => tool.name.startsWith('web_')));
+  assert.ok(!list.data.result.tools.some(tool => /raw|rest_proxy|file|notion|cpanel|delete/.test(tool.name)));
+  const get = await rpc(tokensA.access_token, 'tools/call', { name: 'web_get_content', arguments: { id: 7, site_id: siteB.id, url: siteB.url } });
+  assert.equal(get.data.result.isError, undefined);
+  assert.equal(calls.at(-1).url, siteA.url + '/wp-json/criu-web-access/v1/operate', 'client input cannot select another website');
+  assert.equal(calls.at(-1).parsed.args.site_id, undefined);
+  const image = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: { filename: 'test.png', mime_type: 'image/png', data_base64: 'A'.repeat(200000) } });
+  assert.equal(image.status, 200, 'MCP supports image requests larger than default Express 100 KB');
+  const b = await authorize(siteB, c2, await ticket(siteB));
+  const tokensB = await (await exchange(b)).json();
+  const listB = await rpc(tokensB.access_token, 'tools/list');
+  assert.equal(listB.data.result.tools.length, 7);
+  const before = calls.length;
+  const forbidden = await rpc(tokensB.access_token, 'tools/call', { name: 'web_update_content', arguments: { id: 7, expected_version: 'a'.repeat(64), changes: { title: 'blocked' } } });
+  assert.ok(forbidden.data.result?.isError || forbidden.data.error); assert.equal(calls.length, before);
+  const refresh = await form('/token', { grant_type: 'refresh_token', client_id: c1.client_id, refresh_token: tokensA.refresh_token, resource: origin + '/web-access/mcp' }, '');
+  assert.equal(refresh.status, 200); const refreshed = await refresh.json();
+  assert.equal((await rpc(tokensA.access_token, 'tools/list')).status, 401, 'refresh rotates previous tokens');
+  assert.equal((await form('/token', { grant_type: 'refresh_token', client_id: c1.client_id, refresh_token: tokensA.refresh_token }, '')).status, 400);
+  const html = await (await fetch(origin + '/admin/web-access', { headers: { cookie: adminCookie } })).text();
+  assert.ok(!html.includes(siteA.secret) && !html.includes(refreshed.access_token));
+  await form('/admin/web-access/site', { csrf: csrfFrom(html), site_id: siteA.id, action: 'suspend' });
+  assert.equal((await rpc(refreshed.access_token, 'tools/list')).status, 401, 'suspension immediately invalidates access');
+  assert.equal((await rpc(tokensB.access_token, 'tools/list')).status, 200, 'other customer remains connected');
+  await activate(siteA);
+  assert.equal((await rpc(refreshed.access_token, 'tools/list')).status, 401, 'reactivation does not restore revoked sessions');
+  const persisted = readFileSync(store.file, 'utf8');
+  for (const secret of [tokensA.access_token, tokensA.refresh_token, refreshed.access_token, refreshed.refresh_token]) assert.ok(!persisted.includes(secret), 'access and refresh secrets are stored as hashes');
+  console.log('PASS: onboarding, manual activation, signed plugin calls, OAuth + PKCE, client/resource binding, one-use codes, isolated sites/tools, image size, refresh rotation, suspension and token hashing.');
+} finally {
+  listener.closeAllConnections();
+  await new Promise(resolve => listener.close(resolve));
+  assert.equal(path.dirname(path.resolve(dir)), path.resolve(os.tmpdir()));
+  rmSync(dir, { recursive: true, force: true });
+}

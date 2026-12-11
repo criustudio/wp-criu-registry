@@ -7,6 +7,8 @@ Este servicio consolida dos cosas en una sola capa:
 
 ## Qué incluye ahora
 
+- Acceso Criu para clientes: MCP de contenido por sitio con OAuth, habilitación manual y plugin WordPress independiente. Implementación y límites: [docs/ACCESO_WEB_CLIENTES.md](docs/ACCESO_WEB_CLIENTES.md).
+
 - Hub MCP con herramientas de Notion, WordPress y cPanel/WHM.
 - State store persistido en JSON para onboarding editable.
 - Panel técnico en `/admin`, con pestañas separadas para WordPress Bridge y Webmaster IA. El plugin comercial registra cada sitio automáticamente y las invitaciones se crean desde la pestaña Webmaster IA.

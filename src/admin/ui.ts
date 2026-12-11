@@ -1057,6 +1057,7 @@ export function renderAdminPage(): string {
           <div class="tab-panel" data-panel="downloads">
             <div class="page-intro"><span class="eyebrow">CRIU PRINCIPAL / DESCARGAS</span><h2>Plugins para WordPress</h2><p>Descarga los paquetes para instalar o actualizar las conexiones de tus sitios.</p></div>
             <div id="plugin-downloads" class="download-grid"></div>
+            <p><a href="/admin/web-access">Administrar accesos de clientes a sus sitios web</a></p>
             <p class="subtle">En WordPress, ve a Plugins → Añadir plugin → Subir plugin y selecciona el archivo ZIP.</p>
           </div>
 
