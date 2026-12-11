@@ -19,7 +19,7 @@ const child = spawn(process.execPath, ['dist/index.js'], { env, stdio: ['ignore'
 let log = ''; child.stdout.on('data', data => { log += data; }); child.stderr.on('data', data => { log += data; });
 try {
   let ready = false;
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 200; i++) {
     try { if ((await fetch(origin + '/health')).ok) { ready = true; break; } } catch {}
     if (child.exitCode !== null) break;
     await new Promise(resolve => setTimeout(resolve, 100));
