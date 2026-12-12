@@ -55,6 +55,7 @@ async function authorize(site, clientInfo, code) {
   const query = new URLSearchParams({ client_id: clientInfo.client_id, response_type: 'code', redirect_uri: clientInfo.redirect_uris[0], code_challenge: hash(verifier), code_challenge_method: 'S256', resource: origin + '/web-access/mcp', state: 'test-state' });
   const response = await fetch(origin + '/authorize?' + query, { redirect: 'manual' });
   assert.equal(response.status, 200);
+  assert.ok(response.headers.get('content-security-policy').includes("form-action 'self' http://127.0.0.1:7777;"), 'browser may return only to the registered client origin after the form POST');
   const cookie = response.headers.get('set-cookie').split(';')[0];
   const flow = (await response.text()).match(/name="flow" value="([^"]+)"/)[1];
   assert.equal((await form('/web-access/login', { flow, code }, '')).status, 400, 'login binds consent to browser cookie');
@@ -113,6 +114,18 @@ try {
   assert.equal((await json('/web-access/v1/status', {}, { ...signed('/web-access/v1/status', siteA), 'X-Criu-Site': siteB.id })).status, 401, 'signature is site-bound');
   const c1 = await client('Codex Test'), c2 = await client('ChatGPT Test');
   const ticket = async site => (await (await json('/web-access/v1/ticket', {}, signed('/web-access/v1/ticket', site))).json()).code;
+  const expiringQuery = new URLSearchParams({client_id:c2.client_id,response_type:'code',redirect_uri:c2.redirect_uris[0],code_challenge:hash(randomBytes(32).toString('base64url')),code_challenge_method:'S256',resource:origin+'/web-access/mcp'});
+  const expiringResponse = await fetch(origin+'/authorize?'+expiringQuery);
+  const expiringFlow = (await expiringResponse.text()).match(/name="flow" value="([^"]+)"/)[1];
+  const expiringCookie = expiringResponse.headers.get('set-cookie').split(';')[0];
+  store.data.flows.find(item=>item.id===expiringFlow).expiresAt=0;
+  const stillValidTicket = await ticket(siteA);
+  const expiredWindow = await form('/web-access/login',{flow:expiringFlow,code:stillValidTicket},expiringCookie);
+  assert.equal(expiredWindow.status,400);
+  assert.match(await expiredWindow.text(),/ventana de vinculación venció.*Conectar de nuevo/);
+  assert.ok(store.data.tickets.some(item=>item.hash===createHash('sha256').update(stillValidTicket).digest('hex')), 'an expired browser flow does not consume a fresh WordPress ticket');
+  const adminPolicy = (await fetch(origin+'/admin/web-access',{headers:{cookie:adminCookie}})).headers.get('content-security-policy');
+  assert.ok(adminPolicy.includes("form-action 'self';"), 'admin forms remain self-only');
   const a = await authorize(siteA, c1, await ticket(siteA));
   assert.equal((await exchange(a, { code_verifier: randomBytes(32).toString('base64url') })).status, 400, 'wrong PKCE denied');
   assert.equal((await exchange(a, { client_id: c2.client_id })).status, 400, 'authorization code cannot be exchanged by another client');

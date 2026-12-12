@@ -10,8 +10,11 @@ import { WebAccessStore, contentScopes, digest, opaque, type Grant } from "./sto
 export function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 }
-export function page(res: Response, title: string, body: string) {
-  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'" });
+export function page(res: Response, title: string, body: string, oauthRedirect?: URL) {
+  // Chromium applies form-action to the POST's OAuth redirect as well. Permit
+  // only this flow's registered destination, retaining self-only forms elsewhere.
+  const formAction = `'self'${oauthRedirect ? ` ${oauthRedirect.origin}` : ""}`;
+  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'` });
   res.type("html").send(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title><style>body{font:16px system-ui;max-width:760px;margin:50px auto;padding:20px;color:#17322d;background:#f5f7f6}section{background:white;padding:24px;margin:16px 0;border-radius:16px;border:1px solid #dce4e0}input,button{font:inherit;padding:12px;max-width:100%;box-sizing:border-box;margin:8px 0}input[type=text],input[type=password]{width:100%}button{background:#173f35;color:white;border:0;border-radius:8px;cursor:pointer}label{display:block}code{overflow-wrap:anywhere}</style><h1>${escapeHtml(title)}</h1>${body}</html>`);
 }
 
@@ -42,7 +45,7 @@ export class WebAccessOAuth implements OAuthServerProvider {
     this.store.save();
     res.cookie("criu_web_flow", id, { httpOnly: true, secure: this.origin.startsWith("https:"), sameSite: "lax", path: "/web-access/login", maxAge: 600_000 });
     const destination = new URL(params.redirectUri);
-    page(res, "Conectar tu web", `<section><p>La aplicación <strong>${escapeHtml(client.client_name ?? "MCP")}</strong> solicita vincular una web.</p><p>Destino de conexión: <code>${escapeHtml(destination.origin)}</code>.</p><p>Copia un código desde <strong>WordPress → Tailorpress → Crear acceso</strong>. Completarás la autenticación y tu solicitud quedará <strong>pendiente de aprobación de Criu</strong>. Podrás consultar o editar contenido cuando Criu la habilite.</p><form method="post" action="/web-access/login"><input type="hidden" name="flow" value="${id}"><label>Código de conexión<input type="password" name="code" required autocomplete="off"></label><button>Vincular y solicitar acceso</button></form></section>`);
+    page(res, "Conectar tu web", `<section><p>La aplicación <strong>${escapeHtml(client.client_name ?? "MCP")}</strong> solicita vincular una web.</p><p>Destino de conexión: <code>${escapeHtml(destination.origin)}</code>.</p><p>Copia un código desde <strong>WordPress → Tailorpress → Crear acceso</strong>. Completarás la autenticación y tu solicitud quedará <strong>pendiente de aprobación de Criu</strong>. Podrás consultar o editar contenido cuando Criu la habilite.</p><form method="post" action="/web-access/login"><input type="hidden" name="flow" value="${id}"><label>Código de conexión<input type="password" name="code" required autocomplete="off"></label><button>Vincular y solicitar acceso</button></form></section>`, destination);
   }
   registerLogin(app: Express) {
     app.post("/web-access/login", express.urlencoded({ extended: false, limit: "8kb" }), (req, res) => {
@@ -52,7 +55,8 @@ export class WebAccessOAuth implements OAuthServerProvider {
       const ticketHash = digest(String(req.body?.code ?? "").trim());
       const ticket = this.store.data.tickets.find(item => item.hash === ticketHash && item.expiresAt > Date.now());
       try {
-        if (!flow || !ticket) throw new Error("Código incorrecto, usado o vencido. Crea uno nuevo desde WordPress.");
+        if (!flow) throw new Error("La ventana de vinculación venció o ya se utilizó. Cierra esta ventana y pulsa Conectar de nuevo en ChatGPT o Codex; después usa un código nuevo de WordPress.");
+        if (!ticket) throw new Error("Código incorrecto, usado o vencido. Crea uno nuevo desde WordPress.");
         const site = this.store.connectableSite(ticket.siteId);
         if (ticket.generation !== site.generation) throw new Error("Crea un código nuevo desde WordPress.");
         const scopes = flow.scopes.filter(scope => site.scopes.includes(scope as typeof contentScopes[number]));
