@@ -2,6 +2,26 @@ import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import https from "node:https";
 
+export class WordPressRequestError extends Error {
+  constructor(message: string, readonly status?: number, readonly retryAfterMs?: number) { super(message); }
+}
+
+export function retryAfterMilliseconds(value: string | undefined, now = Date.now()): number | undefined {
+  if (!value) return undefined;
+  const milliseconds = /^\d+$/.test(value.trim()) ? Number(value) * 1000 : Date.parse(value) - now;
+  return Number.isFinite(milliseconds) && milliseconds >= 0 ? milliseconds : undefined;
+}
+
+export function parseWordPressResponse(status: number | undefined, retryAfterHeader: string | undefined, text: string) {
+  const retryAfter = retryAfterMilliseconds(retryAfterHeader);
+  if (status === 429) throw new WordPressRequestError("El alojamiento limitó las solicitudes (HTTP 429). Tailorpress pausará los envíos; no repitas la operación ahora.", 429, retryAfter);
+  let parsed: any;
+  try { parsed = JSON.parse(text); }
+  catch { throw new WordPressRequestError(`WordPress devolvió una respuesta no JSON (HTTP ${status}). Comprueba el resultado antes de reintentar un cambio.`, status, retryAfter); }
+  if (!status || status < 200 || status >= 300) throw new WordPressRequestError(typeof parsed?.message === "string" ? parsed.message.replace(/<[^>]*>/g, "").slice(0, 400) : `WordPress rechazó la operación (${status}).`, status, retryAfter);
+  return parsed;
+}
+
 const denied = new BlockList();
 const deniedV6 = new BlockList();
 for (const [address, prefix] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24], ["224.0.0.0", 3]] as const) denied.addSubnet(address, prefix, "ipv4");
@@ -38,15 +58,7 @@ export async function publicJson(url: URL, method: "GET" | "POST", body?: string
       response.on("error", reject);
       response.on("end", () => {
         try {
-          const text = Buffer.concat(chunks).toString("utf8");
-          let parsed: any;
-          try { parsed = JSON.parse(text); }
-          catch {
-            if (response.statusCode === 429) throw new Error("WordPress limitó temporalmente las solicitudes (HTTP 429). Espera antes de volver a consultar.");
-            throw new Error(`WordPress devolvió una respuesta no JSON (HTTP ${response.statusCode}). Comprueba el resultado antes de reintentar un cambio.`);
-          }
-          if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) throw new Error(typeof parsed?.message === "string" ? parsed.message.replace(/<[^>]*>/g, "").slice(0, 400) : `WordPress rechazó la operación (${response.statusCode}).`);
-          resolve(parsed);
+          resolve(parseWordPressResponse(response.statusCode, response.headers["retry-after"], Buffer.concat(chunks).toString("utf8")));
         } catch (error) { reject(error); }
       });
     });

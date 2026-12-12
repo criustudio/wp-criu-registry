@@ -9,11 +9,14 @@ import { loadConfig } from '../dist/config.js';
 import { createAdminSessionValue } from '../dist/lib/auth.js';
 import { publicAddress, normalizeSiteUrl } from '../dist/web-access/network.js';
 import { WebAccessStore } from '../dist/web-access/store.js';
+import { OperationProtocol } from '../dist/web-access/protocol.js';
+import { WordPressRequestError } from '../dist/web-access/network.js';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'criu-web-access-test-'));
 const config = loadConfig({ HUB_STATE_FILE: path.join(dir, 'hub.json'), ADMIN_SESSION_SECRET: randomBytes(32).toString('hex'), NOTION_CONNECTIONS_JSON: '[]' });
 const secrets = new Map();
 const calls = [];
+let nextError;
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 const listener = app.listen(0, '127.0.0.1');
@@ -21,12 +24,14 @@ await new Promise(resolve => listener.once('listening', resolve));
 const origin = `http://127.0.0.1:${listener.address().port}`;
 const { store } = registerWebAccessRoutes(app, config, {
   origin,
+  protocol: new OperationProtocol(config.stateFile, { intervalMs: 0 }),
   request: async (url, method, body, headers) => {
     if (url.pathname.endsWith('/challenge')) return { proof: createHmac('sha256', secrets.get(url.origin)).update(url.searchParams.get('nonce')).digest('hex') };
     const parsed = JSON.parse(body);
     const expected = createHmac('sha256', secrets.get(url.origin)).update(`${headers['X-Criu-Time']}.${headers['X-Criu-Nonce']}.${body}`).digest('hex');
     assert.equal(headers['X-Criu-Signature'], expected);
     calls.push({ url: url.href, parsed });
+    if (nextError) { const error = nextError; nextError = undefined; throw error; }
     return { site: url.origin, operation: parsed.operation, result: 'ok' };
   },
 });
@@ -160,8 +165,29 @@ try {
   assert.equal(get.data.result.isError, undefined);
   assert.equal(calls.at(-1).url, siteA.url + '/wp-json/criu-web-access/v1/operate', 'client input cannot select another website');
   assert.equal(calls.at(-1).parsed.args.site_id, undefined);
-  const image = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: { filename: 'test.png', mime_type: 'image/png', data_base64: 'A'.repeat(200000) } });
+  const png = Buffer.concat([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZl8AAAAASUVORK5CYII=', 'base64'), Buffer.alloc(150000)]).toString('base64');
+  const imageArgs = { filename: 'test.png', mime_type: 'image/png', data_base64: png };
+  const image = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: imageArgs });
   assert.equal(image.status, 200, 'MCP supports image requests larger than default Express 100 KB');
+  assert.equal(image.data.result.isError, undefined);
+  const afterImage = calls.length;
+  const repeatedImage = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: { ...imageArgs, filename: 'renamed.png' } });
+  assert.equal(JSON.parse(repeatedImage.data.result.content[0].text)._tailorpress.reused, true);
+  assert.equal(calls.length, afterImage, 'same image bytes are not uploaded again under a different name');
+  const invalidImage = await rpc(tokensA.access_token, 'tools/call', { name: 'web_upload_image', arguments: { ...imageArgs, data_base64: 'A'.repeat(200000) } });
+  assert.equal(invalidImage.data.result.isError, true); assert.equal(calls.length, afterImage, 'invalid image never reaches WordPress');
+  const emptyChange = await rpc(tokensA.access_token, 'tools/call', { name: 'web_update_content', arguments: { id: 7, expected_version: 'a'.repeat(64), changes: {} } });
+  assert.equal(emptyChange.data.result.isError, true); assert.equal(calls.length, afterImage, 'empty changes never reach WordPress');
+  nextError = new WordPressRequestError('rate limited', 429, 3600000);
+  const limited = await rpc(tokensA.access_token, 'tools/call', { name: 'web_search_media', arguments: { query: '' } });
+  assert.equal(JSON.parse(limited.data.result.content[0].text).code, 'hosting_cooldown');
+  const afterLimit = calls.length;
+  const statusDuringPause = await accessStatus(tokensA.access_token);
+  assert.equal(statusDuringPause.processing.state, 'paused');
+  assert.ok(statusDuringPause.processing.retry_after_seconds >= 3590);
+  const paused = await rpc(tokensA.access_token, 'tools/call', { name: 'web_get_product', arguments: { id: 7 } });
+  assert.equal(JSON.parse(paused.data.result.content[0].text).sent_to_wordpress, false);
+  assert.equal(calls.length, afterLimit, 'pause stops other tools from reaching WordPress while status remains available');
   const narrowedAuth = await authorize(siteA, c1, await ticket(siteA));
   const narrowedTokens = await (await exchange(narrowedAuth)).json();
   const narrowedStatus = await accessStatus(narrowedTokens.access_token);
